@@ -31,6 +31,13 @@
     return candidates;
   }
 
+  function findQuestionFingerprint() {
+    return findQuestionText()
+      .filter((text) => !/^\s*(câu hỏi chọn một đáp án|câu hỏi\s*:)/i.test(text))
+      .sort((a, b) => b.length - a.length)
+      .map(normalize)[0] || "";
+  }
+
   function findAnswerOption(answerText) {
     const wanted = normalize(answerText);
     const labels = [...document.querySelectorAll("label")].filter(visible);
@@ -50,6 +57,30 @@
     return null;
   }
 
+  function findFirstAnswerOption() {
+    const options = [];
+    const seen = new Set();
+    for (const label of [...document.querySelectorAll("label")].filter(visible)) {
+      const input = label.querySelector('input[type="radio"]') ||
+        (label.htmlFor && document.getElementById(label.htmlFor));
+      if (input && !seen.has(input)) {
+        seen.add(input);
+        options.push({ element: label, input });
+      }
+    }
+
+    for (const radio of [...document.querySelectorAll('input[type="radio"], [role="radio"]')]) {
+      const label = radio.closest("label") ||
+        (radio.id && document.querySelector(`label[for="${CSS.escape(radio.id)}"]`));
+      const option = label && visible(label) ? { element: label, input: radio } : (visible(radio) ? { element: radio, input: radio } : null);
+      if (option && !seen.has(radio)) {
+        seen.add(radio);
+        options.push(option);
+      }
+    }
+    return options[0] || null;
+  }
+
   function findButton(names) {
     const elements = [...document.querySelectorAll("button, input[type=button], input[type=submit], [role=button], a")]
       .filter(visible);
@@ -62,45 +93,50 @@
   async function run(setName, questions) {
     stopped = false;
     const runId = ++currentRun;
-    const doneQuestions = new Set();
+    const handledQuestions = new Set();
     report(`Đang chạy bộ “${setName}”…`);
 
     while (!stopped && runId === currentRun) {
       const bodyText = normalize(document.body?.innerText);
       const current = questions.find((item) => {
         const q = normalize(item.question);
-        return q && bodyText.includes(q) && !doneQuestions.has(q);
+        return q && bodyText.includes(q) && !handledQuestions.has(q);
       });
 
-      if (current) {
-        const q = normalize(current.question);
-        // Verify the question appears in a visible question-like element to reduce accidental matches.
-        const hasVisibleQuestion = findQuestionText().some((text) => normalize(text).includes(q));
-        const option = findAnswerOption(current.answer);
-        if (!hasVisibleQuestion || !option) {
-          report(`Chưa nhận diện được câu hỏi hoặc đáp án: “${current.question.slice(0, 70)}…”`, true);
+      const questionKey = current ? normalize(current.question) : findQuestionFingerprint();
+      if (questionKey && !handledQuestions.has(questionKey)) {
+        let option = current ? findAnswerOption(current.answer) : null;
+        let usedFallback = false;
+        if (!option) {
+          option = findFirstAnswerOption();
+          usedFallback = true;
+        }
+        if (!option) {
+          report("Không tìm thấy đáp án trong bank hoặc lựa chọn nào trên trang. Đã dừng.", true);
           stopped = true;
           return;
         }
 
-        if (option.input && "checked" in option.input) {
-          option.input.click();
-        } else {
-          option.element.click();
-        }
-        doneQuestions.add(q);
-        report(`Đã chọn đáp án (${doneQuestions.size}/${questions.length}).`);
+        if (option.input && "checked" in option.input) option.input.click();
+        else option.element.click();
+        handledQuestions.add(questionKey);
+        report(usedFallback
+          ? `Không tìm thấy đáp án trong bank; đã chọn lựa chọn 1 (${handledQuestions.size} câu).`
+          : `Đã chọn đáp án trong bank (${handledQuestions.size} câu).`);
         await wait(350);
+      } else if (!questionKey) {
+        report("Không nhận diện được câu hỏi trên trang. Đã dừng để tránh chọn nhầm.", true);
+        stopped = true;
+        return;
+      } else {
+        // Chờ nội dung câu hỏi đổi sau thao tác Tiếp, tránh bấm lặp trên cùng câu.
+        await wait(500);
+        continue;
       }
 
       if (stopped || runId !== currentRun) break;
       const nextButton = findButton(["Tiếp", "Câu tiếp", "Tiếp theo"]);
       if (nextButton) {
-        if (!current) {
-          report("Câu hiện tại không có trong bộ đáp án. Đã dừng để tránh bỏ qua câu.", true);
-          stopped = true;
-          return;
-        }
         nextButton.click();
         await wait(700);
         continue;
@@ -108,23 +144,15 @@
 
       const finishButton = findButton(["Kết thúc luyện thi"]);
       if (finishButton) {
-        if (doneQuestions.size !== questions.length) {
-          report(`Nút Tiếp đã biến mất nhưng mới xử lý ${doneQuestions.size}/${questions.length} câu trong bộ đáp án. Đã dừng, chưa kết thúc bài thi.`, true);
-          stopped = true;
-          return;
-        }
         finishButton.click();
         report("Đã bấm Kết thúc luyện thi.", true);
         stopped = true;
         return;
       }
 
-      if (!current) {
-        report("Không tìm thấy câu hỏi trong bộ đáp án hoặc nút Tiếp/Kết thúc. Đã dừng để tránh thao tác nhầm.", true);
-        stopped = true;
-        return;
-      }
-      await wait(600);
+      report("Không tìm thấy nút Tiếp hoặc Kết thúc luyện thi. Đã dừng.", true);
+      stopped = true;
+      return;
     }
     if (runId === currentRun) report("Đã dừng.", true);
   }

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Luyện thi tự động</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>Luyện thi tự động</h1>
+    <label for="set-select">Bộ đáp án</label>
+    <select id="set-select"></select>
+    <button id="start" class="primary">Start</button>
+    <button id="stop" class="secondary" disabled>Dừng</button>
+    <p id="status" role="status">Chọn bộ đáp án rồi bấm Start.</p>
+    <p class="hint">Chỉ chạy trên tab bạn đang mở. Hãy kiểm tra dữ liệu đáp án trước khi dùng.</p>
+  </main>
+  <script src="answers.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

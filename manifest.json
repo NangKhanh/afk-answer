@@ -1,9 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Luyện thi tự động - bản thử",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Chọn bộ đáp án text và tự thao tác trên trang luyện thi đang mở.",
-  "permissions": ["activeTab", "scripting"],
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_title": "Luyện thi tự động",
     "default_popup": "popup.html"

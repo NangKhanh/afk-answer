@@ -12,6 +12,9 @@
     .toLocaleLowerCase("vi");
 
   function report(text, done = false) {
+    chrome.storage.local.set({
+      quizAutomationStatus: { text, done, updatedAt: Date.now() }
+    }).catch(() => {});
     chrome.runtime.sendMessage({ type: "QUIZ_AUTOMATION_STATUS", text, done }).catch(() => {});
   }
 
@@ -82,14 +85,120 @@
   }
 
   function findButton(names, exact = false) {
-    const elements = [...document.querySelectorAll("button, input[type=button], input[type=submit], [role=button], a")]
-      .filter(visible);
-    return elements.find((element) => {
-      const text = normalize(element.innerText || element.textContent || element.value || element.getAttribute("aria-label"));
+    const matches = (value) => {
+      const text = normalize(value);
       return names.some((name) => exact
         ? text === normalize(name)
         : text === normalize(name) || text.includes(normalize(name)));
-    });
+    };
+    const elements = [...document.querySelectorAll("button, input[type=button], input[type=submit], [role=button], a, div, span")]
+      .filter(visible)
+      .sort((a, b) => {
+        const aText = a.innerText || a.textContent || a.value || "";
+        const bText = b.innerText || b.textContent || b.value || "";
+        return aText.length - bText.length;
+      });
+    const knownElement = elements.find((element) => matches(element.innerText || element.textContent || element.value || element.getAttribute("aria-label")));
+    if (knownElement) return knownElement;
+
+    // Fallback for custom tags that are clickable but aren't button, link, div, or span.
+    const bodyText = document.body?.innerText || "";
+    if (!names.some((name) => normalize(bodyText).includes(normalize(name)))) return null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      if (!matches(textNode.nodeValue)) continue;
+      let element = textNode.parentElement;
+      while (element && element !== document.body) {
+        if (visible(element) && matches(element.innerText || element.textContent)) return element;
+        element = element.parentElement;
+      }
+    }
+    const customElement = [...document.querySelectorAll("*")]
+      .filter(visible)
+      .sort((a, b) => (a.innerText || a.textContent || "").length - (b.innerText || b.textContent || "").length)
+      .find((element) => matches(element.innerText || element.textContent));
+    return customElement || null;
+  }
+
+  function learningProgressIs100() {
+    const pageText = document.body?.innerText || "";
+    const progressTitle = "Tiến độ theo thời gian luyện";
+    const titleAt = pageText.toLocaleLowerCase("vi").indexOf(progressTitle.toLocaleLowerCase("vi"));
+    if (titleAt >= 0) {
+      const nearbyText = pageText.slice(titleAt, titleAt + 220);
+      const match = nearbyText.match(/(\d+(?:[.,]\d+)?)\s*%/);
+      if (match && Number(match[1].replace(",", ".")) >= 100) return true;
+    }
+
+    for (const bar of document.querySelectorAll('[role="progressbar"], progress')) {
+      if (!visible(bar)) continue;
+      const value = Number(bar.getAttribute("aria-valuenow") ?? bar.value);
+      const max = Number(bar.getAttribute("aria-valuemax") ?? bar.max ?? 100);
+      if (Number.isFinite(value) && Number.isFinite(max) && max > 0 && value >= max) return true;
+      const match = (bar.innerText || bar.textContent || "").match(/(\d+(?:[.,]\d+)?)\s*%/);
+      if (match && Number(match[1].replace(",", ".")) >= 100) return true;
+    }
+    return false;
+  }
+
+  function stopContinuousRun(text) {
+    stopped = true;
+    currentRun++;
+    report(text, true);
+    chrome.runtime.sendMessage({ type: "QUIZ_AUTOMATION_STOP_SESSION" }).catch(() => {});
+  }
+
+  async function waitForQuestionReady() {
+    for (let attempt = 0; attempt < 120 && !stopped; attempt++) {
+      if (learningProgressIs100()) {
+        stopContinuousRun("Tiến độ luyện đã đạt 100%. Extension đã tự dừng.");
+        return false;
+      }
+      if (findQuestionFingerprint() && findFirstAnswerOption()) return true;
+      await wait(500);
+    }
+    return false;
+  }
+
+  async function waitForStartTarget() {
+    for (let attempt = 0; attempt < 120 && !stopped; attempt++) {
+      if (learningProgressIs100()) return { complete: true };
+      const allButton = findButton(["Luyện tất cả"]);
+      const inQuiz = Boolean(findQuestionFingerprint() && findFirstAnswerOption());
+      if (allButton || inQuiz) return { allButton, inQuiz };
+      if (attempt === 0) report("Đang chờ giao diện sau khi tải lại…");
+      await wait(500);
+    }
+    return null;
+  }
+
+  async function resumeContinuousRun(session) {
+    stopped = false;
+    const target = await waitForStartTarget();
+    if (target?.complete) {
+      stopContinuousRun("Tiến độ luyện đã đạt 100%. Extension đã tự dừng.");
+      return;
+    }
+    if (!target) {
+      if (!stopped && window.top === window) report("Đã chờ 60 giây sau reload nhưng chưa thấy text nút Luyện tất cả hoặc câu hỏi.");
+      return;
+    }
+
+    if (target.allButton) {
+      report("Đã tải lại trang. Đang bấm Luyện tất cả…");
+      target.allButton.scrollIntoView?.({ block: "center", inline: "center" });
+      target.allButton.click();
+    }
+
+    const ready = target.inQuiz || await waitForQuestionReady();
+    if (!ready) {
+      if (!stopped) {
+        report("Đã chờ 60 giây nhưng chưa nhận diện được câu hỏi sau Luyện tất cả. Phiên vẫn được giữ; bấm Dừng rồi Start để thử lại.");
+      }
+      return;
+    }
+    run(session.setName, session.questions || []);
   }
 
   async function run(setName, questions) {
@@ -146,9 +255,22 @@
 
       const finishButton = findButton(["Kết thúc luyện thi"]);
       if (finishButton) {
-        finishButton.click();
-        report("Đã bấm Kết thúc luyện thi.", true);
-        stopped = true;
+        try {
+          const response = await chrome.runtime.sendMessage({ type: "QUIZ_AUTOMATION_CYCLE_FINISHED" });
+          if (!response?.ok) {
+            stopContinuousRun(response?.error || "Không lưu được trạng thái tiếp tục.");
+            return;
+          }
+          if (runId !== currentRun || stopped) return;
+          report("Đã lưu trạng thái vòng tiếp theo. Đang kết thúc đề…");
+          finishButton.click();
+          stopped = true;
+          await wait(1500);
+          // The finish action may navigate on its own; this reload is the fallback for SPA pages.
+          if (runId === currentRun) window.location.reload();
+        } catch (error) {
+          stopContinuousRun(`Không thể chuẩn bị vòng tiếp theo: ${error.message}`);
+        }
         return;
       }
 
@@ -161,10 +283,27 @@
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === "QUIZ_AUTOMATION_START") run(message.setName, message.questions || []);
+    if (message?.type === "QUIZ_AUTOMATION_RESUME") resumeContinuousRun(message.session);
     if (message?.type === "QUIZ_AUTOMATION_STOP") {
       stopped = true;
       currentRun++;
       report("Đã dừng theo yêu cầu.", true);
+      chrome.runtime.sendMessage({ type: "QUIZ_AUTOMATION_STOP_SESSION" }).catch(() => {});
     }
   });
+
+  globalThis.__quizAutoAnswerResume = resumeContinuousRun;
+  globalThis.__quizAutoAnswerProbe = () => ({
+    hasResumeHandler: true,
+    hasAllButton: Boolean(findButton(["Luyện tất cả"])),
+    hasQuizControls: Boolean(findQuestionFingerprint() && findFirstAnswerOption()),
+    isTopFrame: window.top === window,
+    url: location.href
+  });
+  globalThis.__quizAutoAnswerStop = () => {
+    stopped = true;
+    currentRun++;
+    report("Đã dừng theo yêu cầu.", true);
+    chrome.runtime.sendMessage({ type: "QUIZ_AUTOMATION_STOP_SESSION" }).catch(() => {});
+  };
 })();

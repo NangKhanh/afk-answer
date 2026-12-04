@@ -81,12 +81,14 @@
     return options[0] || null;
   }
 
-  function findButton(names) {
+  function findButton(names, exact = false) {
     const elements = [...document.querySelectorAll("button, input[type=button], input[type=submit], [role=button], a")]
       .filter(visible);
     return elements.find((element) => {
       const text = normalize(element.innerText || element.textContent || element.value || element.getAttribute("aria-label"));
-      return names.some((name) => text === normalize(name) || text.includes(normalize(name)));
+      return names.some((name) => exact
+        ? text === normalize(name)
+        : text === normalize(name) || text.includes(normalize(name)));
     });
   }
 
@@ -135,7 +137,7 @@
       }
 
       if (stopped || runId !== currentRun) break;
-      const nextButton = findButton(["Tiếp", "Câu tiếp", "Tiếp theo"]);
+      const nextButton = findButton(["Tiếp"], true);
       if (nextButton) {
         nextButton.click();
         await wait(700);

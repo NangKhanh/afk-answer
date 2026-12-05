@@ -106,27 +106,53 @@
     return answers.size === 1 ? entries[0] : null;
   }
 
-  function findBankEntry(currentQuestion, questions) {
+  function addToIndex(index, key, entry) {
+    if (!key) return;
+    const entries = index.get(key);
+    if (entries) entries.push(entry);
+    else index.set(key, [entry]);
+  }
+
+  // Convert the existing array bank to lookup maps once per run. Keeping buckets
+  // preserves duplicate question/image keys without editing the source bank.
+  function buildAnswerIndex(questions) {
+    const index = {
+      byImageUrl: new Map(),
+      byQuestion: new Map(),
+      byQuestionWithoutImage: new Map()
+    };
+
+    for (const entry of questions) {
+      const questionKey = normalize(entry.question);
+      const imageKey = normalizeImageUrl(entry.imageUrl);
+      addToIndex(index.byQuestion, questionKey, entry);
+      if (imageKey) addToIndex(index.byImageUrl, imageKey, entry);
+      else addToIndex(index.byQuestionWithoutImage, questionKey, entry);
+    }
+    return index;
+  }
+
+  function findBankEntry(currentQuestion, index) {
     if (!currentQuestion?.text) return null;
     const textKey = normalize(currentQuestion.text);
-    const textMatches = questions.filter((entry) => normalize(entry.question) === textKey);
+    const textMatches = index.byQuestion.get(textKey) || [];
     const liveImageUrl = normalizeImageUrl(currentQuestion.imageUrl);
 
     if (liveImageUrl) {
-      const imageMatches = questions.filter((entry) => sameImageUrl(entry.imageUrl, liveImageUrl));
+      const imageMatches = index.byImageUrl.get(liveImageUrl) || [];
       if (imageMatches.length) {
         const sameQuestion = imageMatches.filter((entry) => normalize(entry.question) === textKey);
         return unambiguousBankEntry(sameQuestion.length ? sameQuestion : imageMatches);
       }
 
       // Text fallback is only safe for bank rows that do not have an image URL.
-      const textOnlyEntries = textMatches.filter((entry) => !normalizeImageUrl(entry.imageUrl));
+      const textOnlyEntries = index.byQuestionWithoutImage.get(textKey) || [];
       return unambiguousBankEntry(textOnlyEntries);
     }
 
     // No image on the live question: prefer text-only bank rows. If the bank has
     // only image variants, use text only when all matching variants agree.
-    const textOnlyEntries = textMatches.filter((entry) => !normalizeImageUrl(entry.imageUrl));
+    const textOnlyEntries = index.byQuestionWithoutImage.get(textKey) || [];
     return unambiguousBankEntry(textOnlyEntries.length ? textOnlyEntries : textMatches);
   }
 
@@ -306,11 +332,12 @@
     stopped = false;
     const runId = ++currentRun;
     const handledQuestions = new Set();
-    report(`Đang chạy bộ “${setName}”…`);
+    const answerIndex = buildAnswerIndex(questions);
+    report(`Đang chạy bộ “${setName}”… Đã tạo index cho ${questions.length} câu.`);
 
     while (!stopped && runId === currentRun) {
       const liveQuestion = findCurrentQuestion();
-      const current = findBankEntry(liveQuestion, questions);
+      const current = findBankEntry(liveQuestion, answerIndex);
       const questionKey = currentQuestionKey(liveQuestion) || findQuestionFingerprint();
       if (questionKey && !handledQuestions.has(questionKey)) {
         let option = current ? findAnswerOption(current.answer) : null;

@@ -20,6 +20,8 @@ Sửa `answers.js`. `question` là nội dung câu hỏi dùng để nhận di�
 
 Nếu câu hỏi có ảnh, extension ưu tiên khớp `imageUrl` với URL ảnh đang hiển thị trên trang; nội dung câu hỏi chỉ dùng để phân biệt thêm khi cần. Nếu câu hiện tại không có URL ảnh, extension ưu tiên các dòng bank có `imageUrl: null` hoặc không có thuộc tính này rồi mới so text. Nếu nhiều dòng cùng text và không thể phân biệt ảnh, extension không chọn bừa đáp án bank mà dùng lựa chọn dự phòng số 1.
 
+Bank nguồn vẫn là mảng trong `answers.js`. Khi bắt đầu mỗi vòng, extension tự chuyển mảng đó thành các `Map` tra cứu theo `imageUrl` và text câu hỏi; các mục trùng khóa được giữ trong danh sách để không ghi đè đáp án.
+
 ## Cách xử lý khi không có đáp án trong bank
 
 Nếu câu hiện tại không khớp câu nào trong bank, extension chọn lựa chọn đầu tiên theo thứ tự hiển thị rồi bấm **Tiếp**. Nếu tìm thấy câu trong bank nhưng không tìm thấy text đáp án tương ứng, extension cũng chọn lựa chọn đầu tiên. Khi nút **Tiếp** biến mất, extension bấm **Kết thúc luyện thi** nếu nút đó có trên trang.

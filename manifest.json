@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Luyện thi tự động - bản thử",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Chọn bộ đáp án text và tự thao tác trên trang luyện thi đang mở.",
   "permissions": ["activeTab", "scripting", "storage", "tabs"],
   "background": {

@@ -79,7 +79,8 @@
     const candidate = candidates[0];
     return candidate ? {
       text: candidate.text,
-      imageUrl: findQuestionImage(candidate.element)
+      imageUrl: findQuestionImage(candidate.element),
+      element: candidate.element
     } : null;
   }
 
@@ -159,6 +160,58 @@
   function currentQuestionKey(question) {
     if (!question?.text) return "";
     return `${normalize(question.text)}\u0000${normalizeImageUrl(question.imageUrl)}`;
+  }
+
+  function currentQuestionPosition() {
+    const bodyText = document.body?.innerText || "";
+    const progress = bodyText.match(/câu hỏi\s*:\s*(\d+)\s*\/\s*(\d+)/i);
+    if (progress) return `${progress[1]}/${progress[2]}`;
+    const numberedQuestion = bodyText.match(/(?:^|\n)\s*(\d+)\s*\.\s*câu hỏi/i);
+    return numberedQuestion?.[1] || "";
+  }
+
+  function optionIsSelected(option) {
+    const element = option?.input || option?.element;
+    if (!element) return false;
+    if (element.checked === true || element.getAttribute("aria-checked") === "true") return true;
+    if (element.closest?.('[aria-checked="true"]')) return true;
+    return Boolean(element.classList?.contains("selected") || element.classList?.contains("checked"));
+  }
+
+  async function waitForOptionSelected(option, runId) {
+    const deadline = Date.now() + 500;
+    while (!stopped && runId === currentRun && Date.now() < deadline) {
+      if (optionIsSelected(option)) return true;
+      await wait(50);
+    }
+    // Some custom radio controls do not expose checked state. The click was still dispatched.
+    return !stopped && runId === currentRun;
+  }
+
+  async function waitForQuestionChange(previousQuestion, runId) {
+    const previousKey = currentQuestionKey(previousQuestion);
+    const previousPosition = currentQuestionPosition();
+    const deadline = Date.now() + 7000;
+    while (!stopped && runId === currentRun && Date.now() < deadline) {
+      const currentQuestion = findCurrentQuestion();
+      const currentKey = currentQuestionKey(currentQuestion);
+      const currentPosition = currentQuestionPosition();
+      const questionChanged = currentQuestion &&
+        (currentKey !== previousKey || (currentPosition && currentPosition !== previousPosition));
+      if (questionChanged && findFirstAnswerOption()) {
+        // The prompt can render before its radio controls. Require both to remain ready
+        // through one polling interval before the next bank lookup.
+        await wait(200);
+        const settledQuestion = findCurrentQuestion();
+        const settledKey = currentQuestionKey(settledQuestion);
+        const settledPosition = currentQuestionPosition();
+        const stillOnNewQuestion = settledQuestion &&
+          (settledKey !== previousKey || (settledPosition && settledPosition !== previousPosition));
+        if (stillOnNewQuestion && findFirstAnswerOption()) return true;
+      }
+      await wait(200);
+    }
+    return false;
   }
 
   function findQuestionFingerprint() {
@@ -331,7 +384,7 @@
   async function run(setName, questions) {
     stopped = false;
     const runId = ++currentRun;
-    const handledQuestions = new Set();
+    let answeredCount = 0;
     const answerIndex = buildAnswerIndex(questions);
     report(`Đang chạy bộ “${setName}”… Đã tạo index cho ${questions.length} câu.`);
 
@@ -339,46 +392,49 @@
       const liveQuestion = findCurrentQuestion();
       const current = findBankEntry(liveQuestion, answerIndex);
       const questionKey = currentQuestionKey(liveQuestion) || findQuestionFingerprint();
-      if (questionKey && !handledQuestions.has(questionKey)) {
-        let option = current ? findAnswerOption(current.answer) : null;
-        let usedFallback = false;
-        if (!option) {
-          option = findFirstAnswerOption();
-          usedFallback = true;
-        }
-        if (!option) {
-          report("Không tìm thấy đáp án trong bank hoặc lựa chọn nào trên trang. Đã dừng.", true);
-          stopped = true;
-          return;
-        }
-
-        if (option.input && "checked" in option.input) option.input.click();
-        else option.element.click();
-        handledQuestions.add(questionKey);
-        const matchMethod = current
-          ? (normalizeImageUrl(liveQuestion.imageUrl) && sameImageUrl(current.imageUrl, liveQuestion.imageUrl)
-            ? "theo imageUrl"
-            : "theo text câu hỏi")
-          : "dự phòng lựa chọn 1";
-        report(usedFallback
-          ? `Không tìm thấy đáp án phù hợp trong bank; đã chọn lựa chọn 1 (${handledQuestions.size} câu).`
-          : `Đã chọn đáp án ${matchMethod} (${handledQuestions.size} câu).`);
-        await wait(350);
-      } else if (!questionKey) {
+      if (!questionKey) {
         report("Không nhận diện được câu hỏi trên trang. Đã dừng để tránh chọn nhầm.", true);
         stopped = true;
         return;
-      } else {
-        // Chờ nội dung câu hỏi đổi sau thao tác Tiếp, tránh bấm lặp trên cùng câu.
-        await wait(500);
-        continue;
       }
+
+      let option = current ? findAnswerOption(current.answer) : null;
+      let usedFallback = false;
+      if (!option) {
+        option = findFirstAnswerOption();
+        usedFallback = true;
+      }
+      if (!option) {
+        report("Không tìm thấy đáp án trong bank hoặc lựa chọn nào trên trang. Đã dừng.", true);
+        stopped = true;
+        return;
+      }
+
+      if (option.input && "checked" in option.input) option.input.click();
+      else option.element.click();
+
+      await waitForOptionSelected(option, runId);
+      if (stopped || runId !== currentRun) return;
+
+      answeredCount++;
+      const matchMethod = current
+        ? (normalizeImageUrl(liveQuestion.imageUrl) && sameImageUrl(current.imageUrl, liveQuestion.imageUrl)
+          ? "theo imageUrl"
+          : "theo text câu hỏi")
+        : "dự phòng lựa chọn 1";
+      report(usedFallback
+        ? `Không tìm thấy đáp án phù hợp trong bank; đã chọn lựa chọn 1 (${answeredCount} câu).`
+        : `Đã chọn đáp án ${matchMethod} (${answeredCount} câu).`);
 
       if (stopped || runId !== currentRun) break;
       const nextButton = findButton(["Tiếp"], true);
       if (nextButton) {
         nextButton.click();
-        await wait(700);
+        if (!await waitForQuestionChange(liveQuestion, runId)) {
+          report("Đã bấm Tiếp nhưng chưa thấy câu mới cùng lựa chọn tải xong sau 7 giây. Đã dừng.", true);
+          stopped = true;
+          return;
+        }
         continue;
       }
 

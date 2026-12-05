@@ -22,6 +22,8 @@ Nếu câu hỏi có ảnh, extension ưu tiên khớp `imageUrl` với URL ản
 
 Bank nguồn vẫn là mảng trong `answers.js`. Khi bắt đầu mỗi vòng, extension tự chuyển mảng đó thành các `Map` tra cứu theo `imageUrl` và text câu hỏi; các mục trùng khóa được giữ trong danh sách để không ghi đè đáp án.
 
+Sau khi chọn đáp án, extension chỉ chờ tối đa 500 ms để xác nhận lựa chọn đã được chọn khi control có trạng thái checked. Nó không đợi dòng phản hồi đúng/sai. Sau khi bấm **Tiếp**, extension chờ câu hỏi/ảnh đổi và các lựa chọn của câu mới xuất hiện rồi mới tra bank.
+
 ## Cách xử lý khi không có đáp án trong bank
 
 Nếu câu hiện tại không khớp câu nào trong bank, extension chọn lựa chọn đầu tiên theo thứ tự hiển thị rồi bấm **Tiếp**. Nếu tìm thấy câu trong bank nhưng không tìm thấy text đáp án tương ứng, extension cũng chọn lựa chọn đầu tiên. Khi nút **Tiếp** biến mất, extension bấm **Kết thúc luyện thi** nếu nút đó có trên trang.

@@ -34,6 +34,107 @@
     return candidates;
   }
 
+  function findQuestionImage(element) {
+    let container = element;
+    let nearestImageUrl = null;
+    for (let depth = 0; container && depth <= 6; depth++, container = container.parentElement) {
+      const images = [
+        ...(container.matches?.("img") ? [container] : []),
+        ...container.querySelectorAll("img")
+      ].filter(visible);
+      for (const image of images) {
+        const url = image.currentSrc || image.getAttribute("data-src") || image.src;
+        if (!url) continue;
+        nearestImageUrl ||= url;
+        const bounds = image.getBoundingClientRect();
+        if (Math.max(image.naturalWidth, bounds.width) >= 80 && Math.max(image.naturalHeight, bounds.height) >= 60) {
+          return url;
+        }
+      }
+    }
+    return nearestImageUrl;
+  }
+
+  function findCurrentQuestion() {
+    const selectors = ["[class*=question]", "[id*=question]", "h1", "h2", "h3", "p"];
+    const candidates = [...document.querySelectorAll(selectors.join(","))]
+      .filter(visible)
+      .map((element) => {
+        const text = (element.innerText || element.textContent || "").trim();
+        const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+        const className = typeof element.className === "string" ? element.className : "";
+        const questionClass = /question/i.test(`${className} ${element.id || ""}`);
+        return { text, lines, questionClass, tag: element.tagName, element };
+      })
+      .filter(({ text, lines }) => text.length >= 20 && text.length <= 1200 && lines.length <= 3)
+      .filter(({ text }) => !/câu trả lời chính xác là|phản hồi:/i.test(text))
+      .filter(({ text }) => !/^\s*\d+\s*[-.)]/.test(text));
+
+    candidates.sort((a, b) => {
+      const score = (item) => (item.questionClass ? 10000 : 0) +
+        (item.tag === "P" || /^H[1-3]$/.test(item.tag) ? 2000 : 0) - item.text.length;
+      return score(b) - score(a);
+    });
+
+    const candidate = candidates[0];
+    return candidate ? {
+      text: candidate.text,
+      imageUrl: findQuestionImage(candidate.element)
+    } : null;
+  }
+
+  function normalizeImageUrl(value) {
+    if (typeof value !== "string" || !value.trim()) return "";
+    try {
+      const url = new URL(value, location.href);
+      url.hash = "";
+      return url.href;
+    } catch {
+      return value.trim();
+    }
+  }
+
+  function sameImageUrl(a, b) {
+    const left = normalizeImageUrl(a);
+    const right = normalizeImageUrl(b);
+    return Boolean(left && right && left === right);
+  }
+
+  function unambiguousBankEntry(entries) {
+    if (!entries.length) return null;
+    const answers = new Set(entries.map((entry) => normalize(entry.answer)));
+    return answers.size === 1 ? entries[0] : null;
+  }
+
+  function findBankEntry(currentQuestion, questions) {
+    if (!currentQuestion?.text) return null;
+    const textKey = normalize(currentQuestion.text);
+    const textMatches = questions.filter((entry) => normalize(entry.question) === textKey);
+    const liveImageUrl = normalizeImageUrl(currentQuestion.imageUrl);
+
+    if (liveImageUrl) {
+      const imageMatches = questions.filter((entry) => sameImageUrl(entry.imageUrl, liveImageUrl));
+      if (imageMatches.length) {
+        const sameQuestion = imageMatches.filter((entry) => normalize(entry.question) === textKey);
+        return unambiguousBankEntry(sameQuestion.length ? sameQuestion : imageMatches);
+      }
+
+      // Text fallback is only safe for bank rows that do not have an image URL.
+      const textOnlyEntries = textMatches.filter((entry) => !normalizeImageUrl(entry.imageUrl));
+      return unambiguousBankEntry(textOnlyEntries);
+    }
+
+    // No image on the live question: prefer text-only bank rows. If the bank has
+    // only image variants, use text only when all matching variants agree.
+    const textOnlyEntries = textMatches.filter((entry) => !normalizeImageUrl(entry.imageUrl));
+    return unambiguousBankEntry(textOnlyEntries.length ? textOnlyEntries : textMatches);
+  }
+
+  function currentQuestionKey(question) {
+    if (!question?.text) return "";
+    return `${normalize(question.text)}\u0000${normalizeImageUrl(question.imageUrl)}`;
+  }
+
   function findQuestionFingerprint() {
     return findQuestionText()
       .filter((text) => !/^\s*(câu hỏi chọn một đáp án|câu hỏi\s*:)/i.test(text))
@@ -208,13 +309,9 @@
     report(`Đang chạy bộ “${setName}”…`);
 
     while (!stopped && runId === currentRun) {
-      const bodyText = normalize(document.body?.innerText);
-      const current = questions.find((item) => {
-        const q = normalize(item.question);
-        return q && bodyText.includes(q) && !handledQuestions.has(q);
-      });
-
-      const questionKey = current ? normalize(current.question) : findQuestionFingerprint();
+      const liveQuestion = findCurrentQuestion();
+      const current = findBankEntry(liveQuestion, questions);
+      const questionKey = currentQuestionKey(liveQuestion) || findQuestionFingerprint();
       if (questionKey && !handledQuestions.has(questionKey)) {
         let option = current ? findAnswerOption(current.answer) : null;
         let usedFallback = false;
@@ -231,9 +328,14 @@
         if (option.input && "checked" in option.input) option.input.click();
         else option.element.click();
         handledQuestions.add(questionKey);
+        const matchMethod = current
+          ? (normalizeImageUrl(liveQuestion.imageUrl) && sameImageUrl(current.imageUrl, liveQuestion.imageUrl)
+            ? "theo imageUrl"
+            : "theo text câu hỏi")
+          : "dự phòng lựa chọn 1";
         report(usedFallback
-          ? `Không tìm thấy đáp án trong bank; đã chọn lựa chọn 1 (${handledQuestions.size} câu).`
-          : `Đã chọn đáp án trong bank (${handledQuestions.size} câu).`);
+          ? `Không tìm thấy đáp án phù hợp trong bank; đã chọn lựa chọn 1 (${handledQuestions.size} câu).`
+          : `Đã chọn đáp án ${matchMethod} (${handledQuestions.size} câu).`);
         await wait(350);
       } else if (!questionKey) {
         report("Không nhận diện được câu hỏi trên trang. Đã dừng để tránh chọn nhầm.", true);
